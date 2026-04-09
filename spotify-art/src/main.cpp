@@ -58,6 +58,7 @@ void setup()
     dma_display = new MatrixPanel_I2S_DMA(mxconfig);
     dma_display->begin();
     dma_display->setBrightness(255);
+    dma_display->setRotation(3);
     memset(displayState, 0, DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t));
 
     lcd = new LiquidCrystal_I2C(0x27, LCD_COLUMNS, LCD_ROWS);
@@ -102,7 +103,6 @@ void setup()
         preferences.end();
     }
     Serial.println("ready!");
-    // print message
 }
 
 void loop()

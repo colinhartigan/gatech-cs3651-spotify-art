@@ -87,17 +87,23 @@ void handleSave()
 
 void wifiSetup()
 {
-    // 1. Check flash memory for saved credentials
+    lcd->setCursor(0, 0);
+    lcd->print("loading...");
+
+    Serial.println("setting up wifi...");
+
+    // check for saved creds
     preferences.begin("wifi-config", true); // True = Read-only mode
     String savedSSID = preferences.getString("ssid", "");
     String savedPass = preferences.getString("password", "");
     preferences.end();
 
-    WiFi.mode(WIFI_STA); // Set Wi-Fi to station mode (client mode)
-
-    // 2. If credentials exist, try connecting
-    if (savedSSID != "")
+    if (savedSSID != "" && savedPass != "")
     {
+        WiFi.mode(WIFI_STA); // Set Wi-Fi to station mode (client mode)
+        lcd->clear();
+        lcd->setCursor(0, 0);
+        lcd->print("connecting...");
         Serial.println("found saved credentials. attempting to connect...");
         Serial.println("SSID: " + savedSSID);
         Serial.println("Password: " + savedPass);
@@ -129,9 +135,15 @@ void wifiSetup()
 
     WiFi.mode(WIFI_AP); // Set Wi-Fi to AP mode (Access Point mode)
 
-    // 3. Start Access Point (AP) mode if no connection could be made
+    // start AP
     Serial.println("starting AP...");
     WiFi.softAP(apSSID);
+
+    lcd->clear();
+    lcd->setCursor(0, 0);
+    lcd->print("spotifart");
+    lcd->setCursor(0, 1);
+    lcd->print("192.168.4.1");
 
     Serial.print("AP SSID: ");
     Serial.println(apSSID);
@@ -140,14 +152,14 @@ void wifiSetup()
     Serial.print("MAC addr: ");
     Serial.println(WiFi.macAddress());
 
-    // 4. Setup and start the Web Server
+    // start web server
     server.on("/", handleRoot);
     server.on("/save", HTTP_POST, handleSave);
     server.begin();
 
     while (true)
     {
-        server.handleClient(); // Handle incoming client requests
-        delay(10);             // Small delay to prevent watchdog timer resets
+        server.handleClient();
+        delay(10);
     }
 }
