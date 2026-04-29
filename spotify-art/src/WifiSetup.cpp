@@ -31,6 +31,9 @@ const char *htmlPage = R"rawliteral(
     <input type="password" name="password" placeholder="Password" required><br>
     <input type="text" name="clientid" placeholder="Spotify Client ID" required><br>
     <input type="text" name="clientsecret" placeholder="Spotify Client Secret" required><br>
+    <input type="text" name="playlist1" placeholder="Shortcut 1 Playlist ID / URI / URL" value="%PLAYLIST1%"><br>
+    <input type="text" name="playlist2" placeholder="Shortcut 2 Playlist ID / URI / URL" value="%PLAYLIST2%"><br>
+    <input type="text" name="playlist3" placeholder="Shortcut 3 Playlist ID / URI / URL" value="%PLAYLIST3%"><br>
     <input type="submit" value="Save & Restart">
   </form>
 </body>
@@ -42,8 +45,17 @@ void handleRoot()
 {
     String page = htmlPage; // Load the raw HTML into a String object
 
+  preferences.begin("spotify-config", true);
+  String playlist1 = preferences.getString("playlist1", "");
+  String playlist2 = preferences.getString("playlist2", "");
+  String playlist3 = preferences.getString("playlist3", "");
+  preferences.end();
+
     // Replace the placeholder with the ESP32's actual MAC address
     page.replace("%MACADDRESS%", WiFi.macAddress());
+  page.replace("%PLAYLIST1%", playlist1);
+  page.replace("%PLAYLIST2%", playlist2);
+  page.replace("%PLAYLIST3%", playlist3);
 
     server.send(200, "text/html", page);
 }
@@ -57,6 +69,9 @@ void handleSave()
         String password = server.arg("password");
         String spotify_clientid = server.arg("clientid");
         String spotify_clientsecret = server.arg("clientsecret");
+    String playlist1 = server.arg("playlist1");
+    String playlist2 = server.arg("playlist2");
+    String playlist3 = server.arg("playlist3");
 
         preferences.begin("wifi-config", false);
         preferences.putString("ssid", ssid);
@@ -65,6 +80,9 @@ void handleSave()
         preferences.begin("spotify-config", false);
         preferences.putString("clientid", spotify_clientid);
         preferences.putString("clientsecret", spotify_clientsecret);
+    preferences.putString("playlist1", playlist1);
+    preferences.putString("playlist2", playlist2);
+    preferences.putString("playlist3", playlist3);
         preferences.end();
 
         Serial.println("Received credentials:");
@@ -72,6 +90,9 @@ void handleSave()
         Serial.println("Password: " + password);
         Serial.println("clientid: " + spotify_clientid);
         Serial.println("clientsecret: " + spotify_clientsecret);
+        Serial.println("playlist1: " + playlist1);
+        Serial.println("playlist2: " + playlist2);
+        Serial.println("playlist3: " + playlist3);
 
         server.send(200, "text/plain", "creds saved, restarting...");
         Serial.println("creds saved, restarting...");

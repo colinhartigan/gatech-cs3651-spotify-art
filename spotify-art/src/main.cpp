@@ -31,6 +31,31 @@
 #define LCD_COLUMNS 16
 #define LCD_ROWS 2
 
+constexpr uint8_t BUTTON_BACK_PIN = 23;
+constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 24;
+constexpr uint8_t BUTTON_FORWARD_PIN = 25;
+constexpr uint8_t BUTTON_SHORTCUT_PIN = 26;
+constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
+constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
+constexpr unsigned long LOOP_DELAY_MS = 10;
+
+enum ButtonIndex : uint8_t
+{
+    BUTTON_BACK = 0,
+    BUTTON_PLAY_PAUSE,
+    BUTTON_FORWARD,
+    BUTTON_SHORTCUT,
+    BUTTON_COUNT
+};
+
+struct ButtonState
+{
+    uint8_t pin;
+    bool stablePressed;
+    bool lastRawPressed;
+    unsigned long lastChangeMs;
+};
+
 HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
 
 MatrixPanel_I2S_DMA *dma_display = nullptr;
@@ -44,10 +69,91 @@ String trackname = "";
 String artist = "";
 String album = "";
 
+ButtonState buttonStates[BUTTON_COUNT] = {
+    {BUTTON_BACK_PIN, false, false, 0},
+    {BUTTON_PLAY_PAUSE_PIN, false, false, 0},
+    {BUTTON_FORWARD_PIN, false, false, 0},
+    {BUTTON_SHORTCUT_PIN, false, false, 0},
+};
+
+void renderNowPlaying()
+{
+    dma_display->drawRGBBitmap(0, 0, displayState, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+
+    lcd->clear();
+    lcd->setCursor(0, 0);
+    lcd->print(artist.length() > 0 ? artist : "No Artist");
+    lcd->setCursor(0, 1);
+    lcd->print(trackname.length() > 0 ? trackname : "No Track");
+}
+
+void setupButtons()
+{
+    unsigned long now = millis();
+    for (uint8_t index = 0; index < BUTTON_COUNT; index++)
+    {
+        pinMode(buttonStates[index].pin, INPUT_PULLUP);
+        bool pressed = digitalRead(buttonStates[index].pin) == LOW;
+        buttonStates[index].stablePressed = pressed;
+        buttonStates[index].lastRawPressed = pressed;
+        buttonStates[index].lastChangeMs = now;
+    }
+}
+
+bool updateButtonState(ButtonState &buttonState, unsigned long now)
+{
+    bool rawPressed = digitalRead(buttonState.pin) == LOW;
+    if (rawPressed != buttonState.lastRawPressed)
+    {
+        buttonState.lastRawPressed = rawPressed;
+        buttonState.lastChangeMs = now;
+    }
+
+    if ((now - buttonState.lastChangeMs) >= BUTTON_DEBOUNCE_MS && rawPressed != buttonState.stablePressed)
+    {
+        buttonState.stablePressed = rawPressed;
+        return buttonState.stablePressed;
+    }
+
+    return false;
+}
+
+bool handleButtons(unsigned long now)
+{
+    bool pressedEvents[BUTTON_COUNT] = {false, false, false, false};
+    for (uint8_t index = 0; index < BUTTON_COUNT; index++)
+    {
+        pressedEvents[index] = updateButtonState(buttonStates[index], now);
+    }
+
+    bool shortcutModifierHeld = buttonStates[BUTTON_SHORTCUT].stablePressed;
+    bool actionTriggered = false;
+
+    if (pressedEvents[BUTTON_BACK])
+    {
+        actionTriggered = shortcutModifierHeld ? playPlaylistShortcut(1) : skipToPreviousTrack();
+    }
+
+    if (pressedEvents[BUTTON_PLAY_PAUSE])
+    {
+        bool handled = shortcutModifierHeld ? playPlaylistShortcut(2) : togglePlayback();
+        actionTriggered = handled || actionTriggered;
+    }
+
+    if (pressedEvents[BUTTON_FORWARD])
+    {
+        bool handled = shortcutModifierHeld ? playPlaylistShortcut(3) : skipToNextTrack();
+        actionTriggered = handled || actionTriggered;
+    }
+
+    return actionTriggered;
+}
+
 void setup()
 {
     Serial.begin(115200);
     delay(1000);
+    setupButtons();
 
     HUB75_I2S_CFG mxconfig(
         32,   // module width
@@ -107,14 +213,26 @@ void setup()
 
 void loop()
 {
-    refreshSpotify();
-    dma_display->drawRGBBitmap(0, 0, displayState, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    static unsigned long lastSpotifyRefreshMs = 0;
+    static bool hasRefreshed = false;
 
-    lcd->clear();
-    lcd->setCursor(0, 0);
-    lcd->print(artist.length() > 0 ? artist : "No Artist");
-    lcd->setCursor(0, 1);
-    lcd->print(trackname.length() > 0 ? trackname : "No Track");
+    unsigned long now = millis();
 
-    delay(10000);
+    if (handleButtons(now))
+    {
+        refreshSpotify();
+        renderNowPlaying();
+        lastSpotifyRefreshMs = now;
+        hasRefreshed = true;
+    }
+
+    if (!hasRefreshed || (now - lastSpotifyRefreshMs) >= SPOTIFY_REFRESH_INTERVAL_MS)
+    {
+        refreshSpotify();
+        renderNowPlaying();
+        lastSpotifyRefreshMs = now;
+        hasRefreshed = true;
+    }
+
+    delay(LOOP_DELAY_MS);
 }

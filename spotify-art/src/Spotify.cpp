@@ -8,10 +8,230 @@
 #include <WiFiClientSecure.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Spotify.h>
+#include <mbedtls/base64.h>
 
 uint16_t albumArtBuf[ALBUM_ART_WIDTH * ALBUM_ART_HEIGHT];
 size_t albumJpegSize = 0;
 uint8_t *albumJpegBuffer = nullptr;
+
+namespace
+{
+bool spotifyActionSucceeded(const response &resp)
+{
+    return resp.status_code >= 200 && resp.status_code < 300;
+}
+
+bool logSpotifyAction(const char *action, const response &resp)
+{
+    if (spotifyActionSucceeded(resp))
+    {
+        Serial.printf("Spotify action succeeded: %s (%d)\n", action, resp.status_code);
+        return true;
+    }
+
+    Serial.printf("Spotify action failed: %s (%d)\n", action, resp.status_code);
+    return false;
+}
+
+String normalizePlaylistUri(String configuredValue)
+{
+    configuredValue.trim();
+    if (configuredValue.length() == 0)
+    {
+        return "";
+    }
+
+    if (configuredValue.startsWith("spotify:playlist:"))
+    {
+        return configuredValue;
+    }
+
+    int playlistPathIdx = configuredValue.indexOf("/playlist/");
+    if (playlistPathIdx >= 0)
+    {
+        int playlistIdStart = playlistPathIdx + 10;
+        int playlistIdEnd = configuredValue.indexOf('?', playlistIdStart);
+        if (playlistIdEnd < 0)
+        {
+            playlistIdEnd = configuredValue.indexOf('/', playlistIdStart);
+        }
+        if (playlistIdEnd < 0)
+        {
+            playlistIdEnd = configuredValue.length();
+        }
+
+        String playlistId = configuredValue.substring(playlistIdStart, playlistIdEnd);
+        playlistId.trim();
+        if (playlistId.length() == 0)
+        {
+            return "";
+        }
+
+        return "spotify:playlist:" + playlistId;
+    }
+
+    if (configuredValue.startsWith("spotify:"))
+    {
+        return "";
+    }
+
+    return "spotify:playlist:" + configuredValue;
+}
+
+String getPlaylistShortcutUri(uint8_t shortcutIndex)
+{
+    String key = "playlist" + String(shortcutIndex);
+    preferences.begin("spotify-config", true);
+    String configuredValue = preferences.getString(key.c_str(), "");
+    preferences.end();
+    return normalizePlaylistUri(configuredValue);
+}
+
+String urlEncodeComponent(const String &value)
+{
+    String encoded = "";
+    const char *hexDigits = "0123456789ABCDEF";
+    for (size_t index = 0; index < value.length(); index++)
+    {
+        unsigned char ch = (unsigned char)value[index];
+        if ((ch >= 'a' && ch <= 'z') ||
+            (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') ||
+            ch == '-' || ch == '_' || ch == '.' || ch == '~')
+        {
+            encoded += (char)ch;
+        }
+        else
+        {
+            encoded += '%';
+            encoded += hexDigits[(ch >> 4) & 0x0F];
+            encoded += hexDigits[ch & 0x0F];
+        }
+    }
+
+    return encoded;
+}
+
+String base64Encode(const String &value)
+{
+    size_t encodedLength = 0;
+    int sizeResult = mbedtls_base64_encode(nullptr, 0, &encodedLength, (const unsigned char *)value.c_str(), value.length());
+    if (sizeResult != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || encodedLength == 0)
+    {
+        return "";
+    }
+
+    unsigned char *encodedBuffer = (unsigned char *)malloc(encodedLength + 1);
+    if (!encodedBuffer)
+    {
+        return "";
+    }
+
+    int encodeResult = mbedtls_base64_encode(encodedBuffer, encodedLength, &encodedLength, (const unsigned char *)value.c_str(), value.length());
+    if (encodeResult != 0)
+    {
+        free(encodedBuffer);
+        return "";
+    }
+
+    encodedBuffer[encodedLength] = '\0';
+    String encodedValue = String((char *)encodedBuffer);
+    free(encodedBuffer);
+    return encodedValue;
+}
+
+String requestShortcutAccessToken()
+{
+    preferences.begin("spotify-config", true);
+    String clientId = preferences.getString("clientid", "");
+    String clientSecret = preferences.getString("clientsecret", "");
+    String refreshToken = preferences.getString("refresh_token", "");
+    preferences.end();
+
+    if (clientId.length() == 0 || clientSecret.length() == 0 || refreshToken.length() == 0)
+    {
+        Serial.println("Spotify shortcut auth is missing config");
+        return "";
+    }
+
+    String authHeader = base64Encode(clientId + ":" + clientSecret);
+    if (authHeader.length() == 0)
+    {
+        Serial.println("Failed to encode Spotify shortcut auth header");
+        return "";
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+
+    HTTPClient http;
+    if (!http.begin(client, "https://accounts.spotify.com/api/token"))
+    {
+        Serial.println("Failed to open Spotify token request");
+        return "";
+    }
+
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    http.addHeader("Authorization", "Basic " + authHeader);
+
+    String payload = "grant_type=refresh_token&refresh_token=" + urlEncodeComponent(refreshToken);
+    int httpCode = http.POST(payload);
+    String body = http.getString();
+    http.end();
+
+    if (httpCode != HTTP_CODE_OK)
+    {
+        Serial.printf("Spotify token request failed (%d): %s\n", httpCode, body.c_str());
+        return "";
+    }
+
+    JsonDocument tokenDoc;
+    DeserializationError error = deserializeJson(tokenDoc, body);
+    if (error)
+    {
+        Serial.printf("Failed to parse Spotify token response: %s\n", error.c_str());
+        return "";
+    }
+
+    return tokenDoc["access_token"].as<String>();
+}
+
+bool startPlaylistPlayback(const String &playlistUri)
+{
+    String accessToken = requestShortcutAccessToken();
+    if (accessToken.length() == 0)
+    {
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+
+    HTTPClient http;
+    if (!http.begin(client, "https://api.spotify.com/v1/me/player/play"))
+    {
+        Serial.println("Failed to open Spotify playback request");
+        return false;
+    }
+
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", "Bearer " + accessToken);
+
+    String payload = "{\"context_uri\":\"" + playlistUri + "\"}";
+    int httpCode = http.PUT(payload);
+    String body = http.getString();
+    http.end();
+
+    if (httpCode >= 200 && httpCode < 300)
+    {
+        Serial.printf("Spotify action succeeded: playlist shortcut (%d)\n", httpCode);
+        return true;
+    }
+
+    Serial.printf("Spotify action failed: playlist shortcut (%d): %s\n", httpCode, body.c_str());
+    return false;
+}
+}
 
 void releaseJpegBuffer()
 {
@@ -199,6 +419,11 @@ void refreshSpotify()
 {
     static String lastAlbumImageUrl = "";
 
+    if (!spotify)
+    {
+        return;
+    }
+
     artist = spotify->current_artist_names();
     trackname = spotify->current_track_name();
 
@@ -221,4 +446,52 @@ void refreshSpotify()
             releaseJpegBuffer();
         }
     }
+}
+
+bool skipToPreviousTrack()
+{
+    if (!spotify)
+    {
+        return false;
+    }
+
+    return logSpotifyAction("skip previous", spotify->skip_to_previous());
+}
+
+bool togglePlayback()
+{
+    if (!spotify)
+    {
+        return false;
+    }
+
+    response resp = spotify->is_playing() ? spotify->pause_playback() : spotify->start_a_users_playback();
+    return logSpotifyAction("toggle playback", resp);
+}
+
+bool skipToNextTrack()
+{
+    if (!spotify)
+    {
+        return false;
+    }
+
+    return logSpotifyAction("skip next", spotify->skip_to_next());
+}
+
+bool playPlaylistShortcut(uint8_t shortcutIndex)
+{
+    if (!spotify)
+    {
+        return false;
+    }
+
+    String playlistUri = getPlaylistShortcutUri(shortcutIndex);
+    if (playlistUri.length() == 0)
+    {
+        Serial.printf("Playlist shortcut %u is not configured\n", shortcutIndex);
+        return false;
+    }
+
+    return startPlaylistPlayback(playlistUri);
 }
