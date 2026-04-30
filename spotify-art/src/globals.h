@@ -14,3 +14,4 @@ extern uint16_t displayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
 extern String artist;
 extern String album;
 extern String trackname;
+extern bool hasActiveTrack;

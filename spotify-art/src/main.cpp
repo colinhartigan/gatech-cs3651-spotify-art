@@ -10,6 +10,7 @@
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <LiquidCrystal_I2C.h>
 #include <Spotify.h>
+#include <time.h>
 
 #include "SpotifyEsp32.h"
 
@@ -38,6 +39,7 @@ constexpr uint8_t BUTTON_SHORTCUT_PIN = 3;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
 constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
 constexpr unsigned long LOOP_DELAY_MS = 10;
+constexpr bool USE_24_HOUR_TIME = true;
 
 enum ButtonIndex : uint8_t
 {
@@ -113,6 +115,47 @@ void renderNowPlaying()
     lcd->print(artist.length() > 0 ? artist : "No Artist");
     lcd->setCursor(0, 1);
     lcd->print(trackname.length() > 0 ? trackname : "No Track");
+}
+
+void renderIdleClock()
+{
+    time_t now = time(nullptr);
+    struct tm timeinfo;
+    if (now < 100000 || !localtime_r(&now, &timeinfo))
+    {
+        return;
+    }
+
+    int hour = timeinfo.tm_hour;
+    if (!USE_24_HOUR_TIME)
+    {
+        hour = hour % 12;
+        if (hour == 0)
+        {
+            hour = 12;
+        }
+    }
+
+    char hourText[3];
+    char minuteText[3];
+    snprintf(hourText, sizeof(hourText), "%02d", hour);
+    snprintf(minuteText, sizeof(minuteText), "%02d", timeinfo.tm_min);
+
+    dma_display->fillScreen(0);
+    dma_display->setTextWrap(false);
+    dma_display->setTextSize(2);
+    dma_display->setTextColor(dma_display->color565(255, 255, 255));
+
+    int16_t x = (DISPLAY_WIDTH - (6 * 2 * 2)) / 2;
+    if (x < 0)
+    {
+        x = 0;
+    }
+
+    dma_display->setCursor(x, 1);
+    dma_display->print(hourText);
+    dma_display->setCursor(x, 18);
+    dma_display->print(minuteText);
 }
 
 void setupButtons()
@@ -193,6 +236,16 @@ void setup()
 
     wifiSetup();
 
+    configTzTime("EST5EDT,M3.2.0/2,M11.1.0/2", "pool.ntp.org", "time.nist.gov");
+    for (uint8_t attempt = 0; attempt < 10; attempt++)
+    {
+        if (time(nullptr) > 100000)
+        {
+            break;
+        }
+        delay(500);
+    }
+
     preferences.begin("spotify-config", true);
     String client_id = preferences.getString("clientid");
     String client_secret = preferences.getString("clientsecret");
@@ -231,13 +284,21 @@ void loop()
 {
     static unsigned long lastSpotifyRefreshMs = 0;
     static bool hasRefreshed = false;
+    static unsigned long lastClockRenderMs = 0;
 
     unsigned long now = millis();
 
     if (handleButtons(now))
     {
         refreshSpotify();
-        renderNowPlaying();
+        if (hasActiveTrack)
+        {
+            renderNowPlaying();
+        }
+        else
+        {
+            renderIdleClock();
+        }
         lastSpotifyRefreshMs = now;
         hasRefreshed = true;
     }
@@ -245,9 +306,22 @@ void loop()
     if (!hasRefreshed || (now - lastSpotifyRefreshMs) >= SPOTIFY_REFRESH_INTERVAL_MS)
     {
         refreshSpotify();
-        renderNowPlaying();
+        if (hasActiveTrack)
+        {
+            renderNowPlaying();
+        }
+        else
+        {
+            renderIdleClock();
+        }
         lastSpotifyRefreshMs = now;
         hasRefreshed = true;
+    }
+
+    if (!hasActiveTrack && (now - lastClockRenderMs) >= 1000)
+    {
+        renderIdleClock();
+        lastClockRenderMs = now;
     }
 
     delay(LOOP_DELAY_MS);

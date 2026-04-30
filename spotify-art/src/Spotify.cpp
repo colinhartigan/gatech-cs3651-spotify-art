@@ -13,6 +13,7 @@
 uint16_t albumArtBuf[ALBUM_ART_WIDTH * ALBUM_ART_HEIGHT];
 size_t albumJpegSize = 0;
 uint8_t *albumJpegBuffer = nullptr;
+bool hasActiveTrack = false;
 
 namespace
 {
@@ -429,11 +430,29 @@ void refreshSpotify()
     artist = spotify->current_artist_names();
     trackname = spotify->current_track_name();
 
+    artist.trim();
+    trackname.trim();
+    if (artist.equalsIgnoreCase("null"))
+    {
+        artist = "";
+    }
+    if (trackname.equalsIgnoreCase("null"))
+    {
+        trackname = "";
+    }
+
+    hasActiveTrack = trackname.length() > 0;
+
     String currentAlbumImageUrl = spotify->get_current_album_image_url(2);
 
     Serial.println("Current track: " + trackname);
     Serial.println("Current artist(s): " + artist);
     Serial.println("Current album image URL: " + currentAlbumImageUrl);
+
+    if (!hasActiveTrack)
+    {
+        return;
+    }
 
     if (currentAlbumImageUrl.length() > 0 && currentAlbumImageUrl != lastAlbumImageUrl)
     {
