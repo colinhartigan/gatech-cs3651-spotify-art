@@ -37,6 +37,7 @@ constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 10;
 constexpr uint8_t BUTTON_FORWARD_PIN = 9;
 constexpr uint8_t BUTTON_SHORTCUT_PIN = 3;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
+constexpr unsigned long SHORTCUT_HOLD_CONFIG_MS = 3000;
 constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
 constexpr unsigned long LOOP_DELAY_MS = 10;
 constexpr bool USE_24_HOUR_TIME = true;
@@ -208,6 +209,36 @@ bool handleButtons(unsigned long now)
     return actionTriggered;
 }
 
+void checkShortcutHoldForConfig(unsigned long now)
+{
+    static bool wasPressed = false;
+    static unsigned long pressedAtMs = 0;
+    static bool launchHandledForCurrentPress = false;
+
+    bool isPressed = (digitalRead(BUTTON_SHORTCUT_PIN) == LOW);
+    if (isPressed)
+    {
+        if (!wasPressed)
+        {
+            wasPressed = true;
+            pressedAtMs = now;
+            launchHandledForCurrentPress = false;
+        }
+
+        if (!launchHandledForCurrentPress && !isConfigPortalRunning() && (now - pressedAtMs) >= SHORTCUT_HOLD_CONFIG_MS)
+        {
+            Serial.println("[Button] SHORTCUT hold > 3s -> starting config portal");
+            startConfigPortal(false);
+            launchHandledForCurrentPress = true;
+        }
+    }
+    else
+    {
+        wasPressed = false;
+        launchHandledForCurrentPress = false;
+    }
+}
+
 void setup()
 {
     Serial.begin(115200);
@@ -287,6 +318,9 @@ void loop()
     static unsigned long lastClockRenderMs = 0;
 
     unsigned long now = millis();
+
+    checkShortcutHoldForConfig(now);
+    handleConfigPortalClient();
 
     if (handleButtons(now))
     {
