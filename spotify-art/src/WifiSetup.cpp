@@ -1,5 +1,6 @@
 #include <WiFi.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <globals.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
@@ -8,10 +9,13 @@
 #include <vector>
 
 WebServer server(80);
+DNSServer dnsServer;
+const byte dnsPort = 53;
 
 // AP SSID
 const char *apSSID = "spotifart";
 bool configPortalRunning = false;
+bool captivePortalRunning = false;
 
 void handleConfigPortalClient();
 
@@ -363,7 +367,20 @@ namespace
 
     page += "<button type='submit'>Save and restart</button></form></div></body></html>";
 
-    server.send(200, "text/html", page); });
+        server.send(200, "text/html", page); });
+
+        server.on("/generate_204", HTTP_GET, []()
+                  { server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
+                                        server.send(302, "text/plain", ""); });
+
+        server.on("/hotspot-detect.html", HTTP_GET, []()
+                  { server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
+                                        server.send(302, "text/plain", ""); });
+
+        server.onNotFound([]()
+                          {
+                                                            server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
+                                                            server.send(302, "text/plain", ""); });
 
         server.on("/save", HTTP_POST, []()
                   {
@@ -415,6 +432,8 @@ void startConfigPortal(bool blockingMode)
     registerConfigRoutes();
     server.begin();
     configPortalRunning = true;
+    dnsServer.start(dnsPort, "*", WiFi.softAPIP());
+    captivePortalRunning = true;
 
     lcd->clear();
     lcd->setCursor(0, 0);
@@ -447,6 +466,10 @@ void handleConfigPortalClient()
         return;
     }
 
+    if (captivePortalRunning)
+    {
+        dnsServer.processNextRequest();
+    }
     server.handleClient();
 }
 

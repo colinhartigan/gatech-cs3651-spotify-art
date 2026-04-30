@@ -9,6 +9,7 @@
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Spotify.h>
 #include <mbedtls/base64.h>
+#include <string.h>
 
 uint16_t albumArtBuf[ALBUM_ART_WIDTH * ALBUM_ART_HEIGHT];
 size_t albumJpegSize = 0;
@@ -251,6 +252,7 @@ void releaseJpegBuffer()
 
 uint16_t averageRgb565(uint16_t p1, uint16_t p2, uint16_t p3, uint16_t p4)
 {
+    // for downscaling from 64x64 to 32x32
     uint16_t r = (((p1 >> 11) & 0x1F) + ((p2 >> 11) & 0x1F) + ((p3 >> 11) & 0x1F) + ((p4 >> 11) & 0x1F)) >> 2;
     uint16_t g = (((p1 >> 5) & 0x3F) + ((p2 >> 5) & 0x3F) + ((p3 >> 5) & 0x3F) + ((p4 >> 5) & 0x3F)) >> 2;
     uint16_t b = ((p1 & 0x1F) + (p2 & 0x1F) + (p3 & 0x1F) + (p4 & 0x1F)) >> 2;
@@ -466,7 +468,9 @@ void refreshSpotify()
         {
             if (decodeArt())
             {
+                memcpy(prevDisplayState, displayState, sizeof(displayState));
                 downscaleArt();
+                albumArtUpdated = true;
                 lastAlbumImageUrl = currentAlbumImageUrl;
             }
 
