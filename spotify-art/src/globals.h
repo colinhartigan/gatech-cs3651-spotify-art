@@ -17,3 +17,4 @@ extern String artist;
 extern String album;
 extern String trackname;
 extern bool hasActiveTrack;
+extern bool isPlaying;

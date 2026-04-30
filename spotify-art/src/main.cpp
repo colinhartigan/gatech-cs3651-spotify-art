@@ -65,6 +65,8 @@ constexpr unsigned long LCD_SCROLL_INTERVAL_MS = 350;
 constexpr unsigned long LCD_SHORTCUT_MESSAGE_MS = 1500;
 constexpr unsigned long ALBUM_CROSSFADE_MS = 500;
 constexpr uint8_t ALBUM_CROSSFADE_STEPS = 40;
+constexpr uint8_t DISPLAY_BRIGHTNESS_ACTIVE = 255;
+constexpr uint8_t DISPLAY_BRIGHTNESS_PAUSED = 40;
 
 uint16_t displayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
 uint16_t prevDisplayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
@@ -91,6 +93,7 @@ volatile bool lcdHasActiveTrack = false;
 volatile bool lcdForceUpdate = false;
 SemaphoreHandle_t lcdMutex = nullptr;
 bool albumArtUpdated = false;
+bool isPlaying = false;
 
 // extra headers
 void showLcdActionMessage(const String &line1, const String &line2);
@@ -580,7 +583,7 @@ void setup()
     );
     dma_display = new MatrixPanel_I2S_DMA(mxconfig);
     dma_display->begin();
-    dma_display->setBrightness(255);
+    dma_display->setBrightness(DISPLAY_BRIGHTNESS_ACTIVE);
     dma_display->setRotation(3);
     memset(displayState, 0, DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t));
 
@@ -649,6 +652,7 @@ void loop()
     static unsigned long lastSpotifyRefreshMs = 0;
     static bool hasRefreshed = false;
     static unsigned long lastClockRenderMs = 0;
+    static bool lastPlaybackPaused = false;
 
     unsigned long now = millis();
 
@@ -659,6 +663,20 @@ void loop()
     {
         refreshSpotify();
         updateLcdSnapshot();
+        bool paused = hasActiveTrack && !isPlaying;
+        if (paused != lastPlaybackPaused)
+        {
+            dma_display->setBrightness(paused ? DISPLAY_BRIGHTNESS_PAUSED : DISPLAY_BRIGHTNESS_ACTIVE);
+            if (paused)
+            {
+                lcd->noBacklight();
+            }
+            else
+            {
+                lcd->backlight();
+            }
+            lastPlaybackPaused = paused;
+        }
         if (hasActiveTrack)
         {
             renderNowPlaying(now, true);
@@ -675,6 +693,20 @@ void loop()
     {
         refreshSpotify();
         updateLcdSnapshot();
+        bool paused = hasActiveTrack && !isPlaying;
+        if (paused != lastPlaybackPaused)
+        {
+            dma_display->setBrightness(paused ? DISPLAY_BRIGHTNESS_PAUSED : DISPLAY_BRIGHTNESS_ACTIVE);
+            if (paused)
+            {
+                lcd->noBacklight();
+            }
+            else
+            {
+                lcd->backlight();
+            }
+            lastPlaybackPaused = paused;
+        }
         if (hasActiveTrack)
         {
             renderNowPlaying(now, true);

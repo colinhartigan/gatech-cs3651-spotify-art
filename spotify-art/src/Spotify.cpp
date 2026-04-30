@@ -449,6 +449,7 @@ void refreshSpotify()
     }
 
     hasActiveTrack = trackname.length() > 0;
+    isPlaying = hasActiveTrack ? spotify->is_playing() : false;
 
     String currentAlbumImageUrl = spotify->get_current_album_image_url(2);
 
