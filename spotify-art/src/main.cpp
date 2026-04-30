@@ -48,14 +48,6 @@ enum ButtonIndex : uint8_t
     BUTTON_COUNT
 };
 
-struct ButtonState
-{
-    uint8_t pin;
-    bool stablePressed;
-    bool lastRawPressed;
-    unsigned long lastChangeMs;
-};
-
 HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
 
 MatrixPanel_I2S_DMA *dma_display = nullptr;
@@ -69,12 +61,48 @@ String trackname = "";
 String artist = "";
 String album = "";
 
-ButtonState buttonStates[BUTTON_COUNT] = {
-    {BUTTON_BACK_PIN, false, false, 0},
-    {BUTTON_PLAY_PAUSE_PIN, false, false, 0},
-    {BUTTON_FORWARD_PIN, false, false, 0},
-    {BUTTON_SHORTCUT_PIN, false, false, 0},
-};
+volatile bool buttonPressedEvents[BUTTON_COUNT] = {false, false, false, false};
+volatile unsigned long buttonLastIsrMs[BUTTON_COUNT] = {0, 0, 0, 0};
+
+void IRAM_ATTR onBackButtonIsr()
+{
+    unsigned long now = millis();
+    if (now - buttonLastIsrMs[BUTTON_BACK] >= BUTTON_DEBOUNCE_MS)
+    {
+        buttonLastIsrMs[BUTTON_BACK] = now;
+        buttonPressedEvents[BUTTON_BACK] = true;
+    }
+}
+
+void IRAM_ATTR onPlayPauseButtonIsr()
+{
+    unsigned long now = millis();
+    if (now - buttonLastIsrMs[BUTTON_PLAY_PAUSE] >= BUTTON_DEBOUNCE_MS)
+    {
+        buttonLastIsrMs[BUTTON_PLAY_PAUSE] = now;
+        buttonPressedEvents[BUTTON_PLAY_PAUSE] = true;
+    }
+}
+
+void IRAM_ATTR onForwardButtonIsr()
+{
+    unsigned long now = millis();
+    if (now - buttonLastIsrMs[BUTTON_FORWARD] >= BUTTON_DEBOUNCE_MS)
+    {
+        buttonLastIsrMs[BUTTON_FORWARD] = now;
+        buttonPressedEvents[BUTTON_FORWARD] = true;
+    }
+}
+
+void IRAM_ATTR onShortcutButtonIsr()
+{
+    unsigned long now = millis();
+    if (now - buttonLastIsrMs[BUTTON_SHORTCUT] >= BUTTON_DEBOUNCE_MS)
+    {
+        buttonLastIsrMs[BUTTON_SHORTCUT] = now;
+        buttonPressedEvents[BUTTON_SHORTCUT] = true;
+    }
+}
 
 void renderNowPlaying()
 {
@@ -89,44 +117,29 @@ void renderNowPlaying()
 
 void setupButtons()
 {
-    unsigned long now = millis();
-    for (uint8_t index = 0; index < BUTTON_COUNT; index++)
-    {
-        pinMode(buttonStates[index].pin, INPUT_PULLUP);
-        bool pressed = digitalRead(buttonStates[index].pin) == LOW;
-        buttonStates[index].stablePressed = pressed;
-        buttonStates[index].lastRawPressed = pressed;
-        buttonStates[index].lastChangeMs = now;
-    }
-}
+    pinMode(BUTTON_BACK_PIN, INPUT_PULLUP);
+    pinMode(BUTTON_PLAY_PAUSE_PIN, INPUT_PULLUP);
+    pinMode(BUTTON_FORWARD_PIN, INPUT_PULLUP);
+    pinMode(BUTTON_SHORTCUT_PIN, INPUT_PULLUP);
 
-bool updateButtonState(ButtonState &buttonState, unsigned long now)
-{
-    bool rawPressed = digitalRead(buttonState.pin) == LOW;
-    if (rawPressed != buttonState.lastRawPressed)
-    {
-        buttonState.lastRawPressed = rawPressed;
-        buttonState.lastChangeMs = now;
-    }
-
-    if ((now - buttonState.lastChangeMs) >= BUTTON_DEBOUNCE_MS && rawPressed != buttonState.stablePressed)
-    {
-        buttonState.stablePressed = rawPressed;
-        return buttonState.stablePressed;
-    }
-
-    return false;
+    attachInterrupt(digitalPinToInterrupt(BUTTON_BACK_PIN), onBackButtonIsr, FALLING);
+    attachInterrupt(digitalPinToInterrupt(BUTTON_PLAY_PAUSE_PIN), onPlayPauseButtonIsr, FALLING);
+    attachInterrupt(digitalPinToInterrupt(BUTTON_FORWARD_PIN), onForwardButtonIsr, FALLING);
+    attachInterrupt(digitalPinToInterrupt(BUTTON_SHORTCUT_PIN), onShortcutButtonIsr, FALLING);
 }
 
 bool handleButtons(unsigned long now)
 {
     bool pressedEvents[BUTTON_COUNT] = {false, false, false, false};
+    noInterrupts();
     for (uint8_t index = 0; index < BUTTON_COUNT; index++)
     {
-        pressedEvents[index] = updateButtonState(buttonStates[index], now);
+        pressedEvents[index] = buttonPressedEvents[index];
+        buttonPressedEvents[index] = false;
     }
+    interrupts();
 
-    bool shortcutModifierHeld = buttonStates[BUTTON_SHORTCUT].stablePressed;
+    bool shortcutModifierHeld = (digitalRead(BUTTON_SHORTCUT_PIN) == LOW);
     bool actionTriggered = false;
 
     if (pressedEvents[BUTTON_BACK])
