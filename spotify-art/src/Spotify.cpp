@@ -428,6 +428,7 @@ void downscaleArt()
 void refreshSpotify()
 {
     static String lastAlbumImageUrl = "";
+    static String lastTrackId = "";
 
     if (!spotify)
     {
@@ -452,12 +453,23 @@ void refreshSpotify()
     isPlaying = hasActiveTrack ? spotify->is_playing() : false;
 
     String currentAlbumImageUrl = spotify->get_current_album_image_url(2);
+    String currentTrackId = spotify->current_track_id();
+    currentTrackId.trim();
+    if (currentTrackId.equalsIgnoreCase("null"))
+    {
+        currentTrackId = "";
+    }
 
     Serial.println("Current track: " + trackname);
     Serial.println("Current artist(s): " + artist);
     Serial.println("Current album image URL: " + currentAlbumImageUrl);
 
     if (!hasActiveTrack)
+    {
+        return;
+    }
+
+    if (currentTrackId.length() > 0 && currentTrackId == lastTrackId)
     {
         return;
     }
@@ -472,6 +484,7 @@ void refreshSpotify()
                 downscaleArt();
                 albumArtUpdated = true;
                 lastAlbumImageUrl = currentAlbumImageUrl;
+                lastTrackId = currentTrackId;
             }
 
             releaseJpegBuffer();

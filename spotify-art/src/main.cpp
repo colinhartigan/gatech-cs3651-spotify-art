@@ -37,6 +37,10 @@ HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN,
 
 MatrixPanel_I2S_DMA *dma_display = nullptr;
 
+uint16_t displayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
+uint16_t prevDisplayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
+uint16_t blendDisplayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
+
 // button config ---------------------------------------------------------
 constexpr uint8_t BUTTON_BACK_PIN = 9;
 constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 10;
@@ -60,6 +64,10 @@ volatile unsigned long buttonLastIsrMs[BUTTON_COUNT] = {0, 0, 0, 0};
 // LCD config ------------------------------------------------------------
 #define LCD_COLUMNS 16
 #define LCD_ROWS 2
+LiquidCrystal_I2C *lcd = nullptr;
+
+// general configuration -----------------------------------------------------------
+constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
 constexpr unsigned long LOOP_DELAY_MS = 10;
 constexpr unsigned long LCD_SCROLL_INTERVAL_MS = 350;
 constexpr unsigned long LCD_SHORTCUT_MESSAGE_MS = 1500;
@@ -67,14 +75,6 @@ constexpr unsigned long ALBUM_CROSSFADE_MS = 500;
 constexpr uint8_t ALBUM_CROSSFADE_STEPS = 40;
 constexpr uint8_t DISPLAY_BRIGHTNESS_ACTIVE = 255;
 constexpr uint8_t DISPLAY_BRIGHTNESS_PAUSED = 40;
-
-uint16_t displayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
-uint16_t prevDisplayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
-uint16_t blendDisplayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
-LiquidCrystal_I2C *lcd = nullptr;
-
-// other config -----------------------------------------------------------
-constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
 constexpr bool USE_24_HOUR_TIME = true;
 
 Preferences preferences;
@@ -95,7 +95,7 @@ SemaphoreHandle_t lcdMutex = nullptr;
 bool albumArtUpdated = false;
 bool isPlaying = false;
 
-// extra headers
+// extra headers to please the compiler :)
 void showLcdActionMessage(const String &line1, const String &line2);
 void showLcdShortcutMessage(uint8_t shortcutIndex);
 
@@ -625,7 +625,7 @@ void setup()
         Serial.println("using saved refresh token: " + refresh_token);
         spotify = new Spotify(client_id.c_str(), client_secret.c_str(), refresh_token.c_str());
         spotify->begin();
-        spotify->set_log_level(SPOTIFY_LOG_DEBUG);
+        // spotify->set_log_level(SPOTIFY_LOG_DEBUG);
     }
     else
     {
