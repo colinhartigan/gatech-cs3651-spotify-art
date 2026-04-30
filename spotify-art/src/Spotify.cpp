@@ -1,6 +1,5 @@
 #include <WebServer.h>
 #include <Preferences.h>
-#include <WifiSetup.h>
 #include <globals.h>
 #include <Adafruit_Protomatter.h>
 #include <TJpg_Decoder.h>

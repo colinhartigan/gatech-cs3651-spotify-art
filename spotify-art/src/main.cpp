@@ -181,7 +181,7 @@ bool handleButtons(unsigned long now)
             bool handled = skipToPreviousTrack();
             if (handled)
             {
-                showLcdActionMessage("Track", "Previous");
+                showLcdActionMessage("Previous track", "");
             }
             actionTriggered = handled || actionTriggered;
         }
@@ -227,7 +227,7 @@ bool handleButtons(unsigned long now)
             handled = skipToNextTrack();
             if (handled)
             {
-                showLcdActionMessage("Track", "Next");
+                showLcdActionMessage("Next track", "");
             }
         }
         actionTriggered = handled || actionTriggered;
@@ -255,7 +255,7 @@ void showLcdActionMessage(const String &line1, const String &line2)
 
 void showLcdShortcutMessage(uint8_t shortcutIndex)
 {
-    showLcdActionMessage("Shortcut " + String(shortcutIndex), "Selected");
+    showLcdActionMessage("Shortcut " + String(shortcutIndex), "");
 }
 
 void checkShortcutHoldForConfig(unsigned long now)

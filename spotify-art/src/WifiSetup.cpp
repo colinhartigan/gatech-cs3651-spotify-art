@@ -2,11 +2,10 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <globals.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
-#include <mbedtls/base64.h>
+#include <Spotify.h>
 #include <ArduinoJson.h>
 #include <vector>
+#include <algorithm>
 
 WebServer server(80);
 DNSServer dnsServer;
@@ -36,31 +35,6 @@ namespace
         escaped.replace(">", "&gt;");
         escaped.replace("'", "&#39;");
         return escaped;
-    }
-
-    String urlEncodeComponent(const String &value)
-    {
-        String encoded = "";
-        const char *hexDigits = "0123456789ABCDEF";
-        for (size_t index = 0; index < value.length(); index++)
-        {
-            unsigned char ch = (unsigned char)value[index];
-            if ((ch >= 'a' && ch <= 'z') ||
-                (ch >= 'A' && ch <= 'Z') ||
-                (ch >= '0' && ch <= '9') ||
-                ch == '-' || ch == '_' || ch == '.' || ch == '~')
-            {
-                encoded += (char)ch;
-            }
-            else
-            {
-                encoded += '%';
-                encoded += hexDigits[(ch >> 4) & 0x0F];
-                encoded += hexDigits[ch & 0x0F];
-            }
-        }
-
-        return encoded;
     }
 
     String normalizePlaylistUri(String configuredValue)
@@ -108,137 +82,79 @@ namespace
         return "spotify:playlist:" + configuredValue;
     }
 
-    String base64Encode(const String &value)
-    {
-        size_t encodedLength = 0;
-        int sizeResult = mbedtls_base64_encode(nullptr, 0, &encodedLength, (const unsigned char *)value.c_str(), value.length());
-        if (sizeResult != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || encodedLength == 0)
-        {
-            return "";
-        }
-
-        unsigned char *encodedBuffer = (unsigned char *)malloc(encodedLength + 1);
-        if (!encodedBuffer)
-        {
-            return "";
-        }
-
-        int encodeResult = mbedtls_base64_encode(encodedBuffer, encodedLength, &encodedLength, (const unsigned char *)value.c_str(), value.length());
-        if (encodeResult != 0)
-        {
-            free(encodedBuffer);
-            return "";
-        }
-
-        encodedBuffer[encodedLength] = '\0';
-        String encodedValue = String((char *)encodedBuffer);
-        free(encodedBuffer);
-        return encodedValue;
-    }
-
-    String requestAccessToken(const String &clientId, const String &clientSecret, const String &refreshToken)
-    {
-        if (clientId.length() == 0 || clientSecret.length() == 0 || refreshToken.length() == 0)
-        {
-            return "";
-        }
-
-        String authHeader = base64Encode(clientId + ":" + clientSecret);
-        if (authHeader.length() == 0)
-        {
-            Serial.println("Failed to encode Spotify auth header");
-            return "";
-        }
-
-        WiFiClientSecure client;
-        client.setInsecure();
-
-        HTTPClient http;
-        if (!http.begin(client, "https://accounts.spotify.com/api/token"))
-        {
-            Serial.println("Failed to open Spotify token request");
-            return "";
-        }
-
-        http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-        http.addHeader("Authorization", "Basic " + authHeader);
-
-        String payload = "grant_type=refresh_token&refresh_token=" + urlEncodeComponent(refreshToken);
-        int httpCode = http.POST(payload);
-        String body = http.getString();
-        http.end();
-
-        if (httpCode != HTTP_CODE_OK)
-        {
-            Serial.printf("Spotify token request failed (%d): %s\n", httpCode, body.c_str());
-            return "";
-        }
-
-        JsonDocument tokenDoc;
-        DeserializationError error = deserializeJson(tokenDoc, body);
-        if (error)
-        {
-            Serial.printf("Failed to parse Spotify token response: %s\n", error.c_str());
-            return "";
-        }
-
-        return tokenDoc["access_token"].as<String>();
-    }
-
-    std::vector<PlaylistOption> fetchUserPlaylists(const String &accessToken)
+    std::vector<PlaylistOption> fetchUserPlaylists()
     {
         std::vector<PlaylistOption> playlists;
-        if (accessToken.length() == 0)
+        if (!spotify || !spotify->is_auth())
         {
             return playlists;
         }
 
-        WiFiClientSecure client;
-        client.setInsecure();
+        const int limit = 50;
+        int offset = 0;
+        int total = 0;
+        bool hasNextPage = true;
 
-        HTTPClient http;
-        if (!http.begin(client, "https://api.spotify.com/v1/me/playlists?limit=50"))
+        while (hasNextPage)
         {
-            Serial.println("Failed to open Spotify playlists request");
-            return playlists;
-        }
+            JsonDocument filter;
+            filter["total"] = true;
+            filter["next"] = true;
+            JsonObject itemFilter = filter["items"].add<JsonObject>();
+            itemFilter["uri"] = true;
+            itemFilter["name"] = true;
 
-        http.addHeader("Authorization", "Bearer " + accessToken);
-        int httpCode = http.GET();
-        String body = http.getString();
-        http.end();
-
-        if (httpCode != HTTP_CODE_OK)
-        {
-            Serial.printf("Spotify playlists request failed (%d): %s\n", httpCode, body.c_str());
-            return playlists;
-        }
-
-        JsonDocument playlistsDoc;
-        DeserializationError error = deserializeJson(playlistsDoc, body);
-        if (error)
-        {
-            Serial.printf("Failed to parse Spotify playlists response: %s\n", error.c_str());
-            return playlists;
-        }
-
-        JsonArray items = playlistsDoc["items"].as<JsonArray>();
-        for (JsonVariant item : items)
-        {
-            String uri = item["uri"].as<String>();
-            String name = item["name"].as<String>();
-            uri.trim();
-            name.trim();
-            if (uri.length() == 0 || name.length() == 0)
+            response resp = spotify->get_current_users_playlists(limit, offset, filter);
+            if (resp.status_code < 200 || resp.status_code >= 300 || resp.reply.isNull())
             {
-                continue;
+                Serial.printf("Spotify playlists request failed (%d)\n", resp.status_code);
+                break;
             }
 
-            PlaylistOption option;
-            option.name = name;
-            option.uri = uri;
-            playlists.push_back(option);
+            JsonArray items = resp.reply["items"].as<JsonArray>();
+            if (items.isNull())
+            {
+                break;
+            }
+
+            for (JsonVariant item : items)
+            {
+                String uri = item["uri"].as<String>();
+                String name = item["name"].as<String>();
+                uri.trim();
+                name.trim();
+                if (uri.length() == 0 || name.length() == 0)
+                {
+                    continue;
+                }
+
+                PlaylistOption option;
+                option.name = name;
+                option.uri = uri;
+                playlists.push_back(option);
+            }
+
+            if (total == 0)
+            {
+                total = resp.reply["total"].as<int>();
+            }
+
+            offset += items.size();
+            String next = resp.reply["next"].as<String>();
+            hasNextPage = next.length() > 0;
+            if (items.size() == 0 || (total > 0 && offset >= total))
+            {
+                break;
+            }
         }
+
+        std::sort(playlists.begin(), playlists.end(), [](const PlaylistOption &a, const PlaylistOption &b)
+                  {
+                      String left = a.name;
+                      String right = b.name;
+                      left.toLowerCase();
+                      right.toLowerCase();
+                      return left < right; });
 
         return playlists;
     }
@@ -319,11 +235,10 @@ namespace
 
     bool spotifyConfigured = clientId.length() > 0 && clientSecret.length() > 0 && refreshToken.length() > 0;
     std::vector<PlaylistOption> playlists;
-    if (spotifyConfigured)
-    {
-      String accessToken = requestAccessToken(clientId, clientSecret, refreshToken);
-      playlists = fetchUserPlaylists(accessToken);
-    }
+        if (spotifyConfigured)
+        {
+            playlists = fetchUserPlaylists();
+        }
 
     String page = "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width, initial-scale=1.0'><title>spotify-art setup</title>";
     page += "<style>";
