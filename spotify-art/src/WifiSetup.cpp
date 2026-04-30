@@ -4,6 +4,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <mbedtls/base64.h>
+#include <ArduinoJson.h>
 #include <vector>
 
 WebServer server(80);
@@ -12,290 +13,292 @@ WebServer server(80);
 const char *apSSID = "spotifart";
 bool configPortalRunning = false;
 
+void handleConfigPortalClient();
+
 namespace
 {
-  struct PlaylistOption
-  {
-    String name;
-    String uri;
-  };
-
-  String htmlEscape(const String &value)
-  {
-    String escaped = value;
-    escaped.replace("&", "&amp;");
-    escaped.replace("\"", "&quot;");
-    escaped.replace("<", "&lt;");
-    escaped.replace(">", "&gt;");
-    escaped.replace("'", "&#39;");
-    return escaped;
-  }
-
-  String urlEncodeComponent(const String &value)
-  {
-    String encoded = "";
-    const char *hexDigits = "0123456789ABCDEF";
-    for (size_t index = 0; index < value.length(); index++)
+    struct PlaylistOption
     {
-      unsigned char ch = (unsigned char)value[index];
-      if ((ch >= 'a' && ch <= 'z') ||
-        (ch >= 'A' && ch <= 'Z') ||
-        (ch >= '0' && ch <= '9') ||
-        ch == '-' || ch == '_' || ch == '.' || ch == '~')
-      {
-        encoded += (char)ch;
-      }
-      else
-      {
-        encoded += '%';
-        encoded += hexDigits[(ch >> 4) & 0x0F];
-        encoded += hexDigits[ch & 0x0F];
-      }
+        String name;
+        String uri;
+    };
+
+    String htmlEscape(const String &value)
+    {
+        String escaped = value;
+        escaped.replace("&", "&amp;");
+        escaped.replace("\"", "&quot;");
+        escaped.replace("<", "&lt;");
+        escaped.replace(">", "&gt;");
+        escaped.replace("'", "&#39;");
+        return escaped;
     }
 
-    return encoded;
-  }
-
-  String normalizePlaylistUri(String configuredValue)
-  {
-    configuredValue.trim();
-    if (configuredValue.length() == 0)
+    String urlEncodeComponent(const String &value)
     {
-      return "";
+        String encoded = "";
+        const char *hexDigits = "0123456789ABCDEF";
+        for (size_t index = 0; index < value.length(); index++)
+        {
+            unsigned char ch = (unsigned char)value[index];
+            if ((ch >= 'a' && ch <= 'z') ||
+                (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9') ||
+                ch == '-' || ch == '_' || ch == '.' || ch == '~')
+            {
+                encoded += (char)ch;
+            }
+            else
+            {
+                encoded += '%';
+                encoded += hexDigits[(ch >> 4) & 0x0F];
+                encoded += hexDigits[ch & 0x0F];
+            }
+        }
+
+        return encoded;
     }
 
-    if (configuredValue.startsWith("spotify:playlist:"))
+    String normalizePlaylistUri(String configuredValue)
     {
-      return configuredValue;
+        configuredValue.trim();
+        if (configuredValue.length() == 0)
+        {
+            return "";
+        }
+
+        if (configuredValue.startsWith("spotify:playlist:"))
+        {
+            return configuredValue;
+        }
+
+        int playlistPathIdx = configuredValue.indexOf("/playlist/");
+        if (playlistPathIdx >= 0)
+        {
+            int playlistIdStart = playlistPathIdx + 10;
+            int playlistIdEnd = configuredValue.indexOf('?', playlistIdStart);
+            if (playlistIdEnd < 0)
+            {
+                playlistIdEnd = configuredValue.indexOf('/', playlistIdStart);
+            }
+            if (playlistIdEnd < 0)
+            {
+                playlistIdEnd = configuredValue.length();
+            }
+
+            String playlistId = configuredValue.substring(playlistIdStart, playlistIdEnd);
+            playlistId.trim();
+            if (playlistId.length() == 0)
+            {
+                return "";
+            }
+
+            return "spotify:playlist:" + playlistId;
+        }
+
+        if (configuredValue.startsWith("spotify:"))
+        {
+            return "";
+        }
+
+        return "spotify:playlist:" + configuredValue;
     }
 
-    int playlistPathIdx = configuredValue.indexOf("/playlist/");
-    if (playlistPathIdx >= 0)
+    String base64Encode(const String &value)
     {
-      int playlistIdStart = playlistPathIdx + 10;
-      int playlistIdEnd = configuredValue.indexOf('?', playlistIdStart);
-      if (playlistIdEnd < 0)
-      {
-        playlistIdEnd = configuredValue.indexOf('/', playlistIdStart);
-      }
-      if (playlistIdEnd < 0)
-      {
-        playlistIdEnd = configuredValue.length();
-      }
+        size_t encodedLength = 0;
+        int sizeResult = mbedtls_base64_encode(nullptr, 0, &encodedLength, (const unsigned char *)value.c_str(), value.length());
+        if (sizeResult != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || encodedLength == 0)
+        {
+            return "";
+        }
 
-      String playlistId = configuredValue.substring(playlistIdStart, playlistIdEnd);
-      playlistId.trim();
-      if (playlistId.length() == 0)
-      {
-        return "";
-      }
+        unsigned char *encodedBuffer = (unsigned char *)malloc(encodedLength + 1);
+        if (!encodedBuffer)
+        {
+            return "";
+        }
 
-      return "spotify:playlist:" + playlistId;
+        int encodeResult = mbedtls_base64_encode(encodedBuffer, encodedLength, &encodedLength, (const unsigned char *)value.c_str(), value.length());
+        if (encodeResult != 0)
+        {
+            free(encodedBuffer);
+            return "";
+        }
+
+        encodedBuffer[encodedLength] = '\0';
+        String encodedValue = String((char *)encodedBuffer);
+        free(encodedBuffer);
+        return encodedValue;
     }
 
-    if (configuredValue.startsWith("spotify:"))
+    String requestAccessToken(const String &clientId, const String &clientSecret, const String &refreshToken)
     {
-      return "";
+        if (clientId.length() == 0 || clientSecret.length() == 0 || refreshToken.length() == 0)
+        {
+            return "";
+        }
+
+        String authHeader = base64Encode(clientId + ":" + clientSecret);
+        if (authHeader.length() == 0)
+        {
+            Serial.println("Failed to encode Spotify auth header");
+            return "";
+        }
+
+        WiFiClientSecure client;
+        client.setInsecure();
+
+        HTTPClient http;
+        if (!http.begin(client, "https://accounts.spotify.com/api/token"))
+        {
+            Serial.println("Failed to open Spotify token request");
+            return "";
+        }
+
+        http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+        http.addHeader("Authorization", "Basic " + authHeader);
+
+        String payload = "grant_type=refresh_token&refresh_token=" + urlEncodeComponent(refreshToken);
+        int httpCode = http.POST(payload);
+        String body = http.getString();
+        http.end();
+
+        if (httpCode != HTTP_CODE_OK)
+        {
+            Serial.printf("Spotify token request failed (%d): %s\n", httpCode, body.c_str());
+            return "";
+        }
+
+        JsonDocument tokenDoc;
+        DeserializationError error = deserializeJson(tokenDoc, body);
+        if (error)
+        {
+            Serial.printf("Failed to parse Spotify token response: %s\n", error.c_str());
+            return "";
+        }
+
+        return tokenDoc["access_token"].as<String>();
     }
 
-    return "spotify:playlist:" + configuredValue;
-  }
-
-  String base64Encode(const String &value)
-  {
-    size_t encodedLength = 0;
-    int sizeResult = mbedtls_base64_encode(nullptr, 0, &encodedLength, (const unsigned char *)value.c_str(), value.length());
-    if (sizeResult != MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL || encodedLength == 0)
+    std::vector<PlaylistOption> fetchUserPlaylists(const String &accessToken)
     {
-      return "";
+        std::vector<PlaylistOption> playlists;
+        if (accessToken.length() == 0)
+        {
+            return playlists;
+        }
+
+        WiFiClientSecure client;
+        client.setInsecure();
+
+        HTTPClient http;
+        if (!http.begin(client, "https://api.spotify.com/v1/me/playlists?limit=50"))
+        {
+            Serial.println("Failed to open Spotify playlists request");
+            return playlists;
+        }
+
+        http.addHeader("Authorization", "Bearer " + accessToken);
+        int httpCode = http.GET();
+        String body = http.getString();
+        http.end();
+
+        if (httpCode != HTTP_CODE_OK)
+        {
+            Serial.printf("Spotify playlists request failed (%d): %s\n", httpCode, body.c_str());
+            return playlists;
+        }
+
+        JsonDocument playlistsDoc;
+        DeserializationError error = deserializeJson(playlistsDoc, body);
+        if (error)
+        {
+            Serial.printf("Failed to parse Spotify playlists response: %s\n", error.c_str());
+            return playlists;
+        }
+
+        JsonArray items = playlistsDoc["items"].as<JsonArray>();
+        for (JsonVariant item : items)
+        {
+            String uri = item["uri"].as<String>();
+            String name = item["name"].as<String>();
+            uri.trim();
+            name.trim();
+            if (uri.length() == 0 || name.length() == 0)
+            {
+                continue;
+            }
+
+            PlaylistOption option;
+            option.name = name;
+            option.uri = uri;
+            playlists.push_back(option);
+        }
+
+        return playlists;
     }
 
-    unsigned char *encodedBuffer = (unsigned char *)malloc(encodedLength + 1);
-    if (!encodedBuffer)
+    String playlistValueFromRequest(uint8_t shortcutIndex)
     {
-      return "";
+        String selectArg = "playlist" + String(shortcutIndex) + "_select";
+        String textArg = "playlist" + String(shortcutIndex) + "_text";
+
+        String selected = server.hasArg(selectArg) ? server.arg(selectArg) : "";
+        String typed = server.hasArg(textArg) ? server.arg(textArg) : "";
+        selected.trim();
+        typed.trim();
+
+        if (typed.length() > 0)
+        {
+            return typed;
+        }
+
+        return selected;
     }
 
-    int encodeResult = mbedtls_base64_encode(encodedBuffer, encodedLength, &encodedLength, (const unsigned char *)value.c_str(), value.length());
-    if (encodeResult != 0)
+    String buildPlaylistInput(uint8_t shortcutIndex, const String &currentValue, const std::vector<PlaylistOption> &playlists, bool spotifyConfigured)
     {
-      free(encodedBuffer);
-      return "";
+        String normalizedCurrent = normalizePlaylistUri(currentValue);
+        String escapedCurrent = htmlEscape(currentValue);
+        String section = "<div class='playlist-card'><h3>Shortcut " + String(shortcutIndex) + "</h3>";
+
+        if (spotifyConfigured && !playlists.empty())
+        {
+            section += "<label>Spotify playlist</label>";
+            section += "<select name='playlist" + String(shortcutIndex) + "_select'>";
+            section += "<option value=''>-- Select playlist --</option>";
+            for (size_t i = 0; i < playlists.size(); i++)
+            {
+                String selected = (playlists[i].uri == normalizedCurrent) ? " selected" : "";
+                section += "<option value='" + htmlEscape(playlists[i].uri) + "'" + selected + ">" + htmlEscape(playlists[i].name) + "</option>";
+            }
+            section += "</select>";
+            section += "<label>Manual playlist link/URI (optional override)</label>";
+            section += "<input type='text' name='playlist" + String(shortcutIndex) + "_text' placeholder='https://open.spotify.com/playlist/... or spotify:playlist:...' value='" + escapedCurrent + "'>";
+        }
+        else
+        {
+            section += "<label>Playlist link / URI / ID</label>";
+            section += "<input type='text' name='playlist" + String(shortcutIndex) + "_text' placeholder='https://open.spotify.com/playlist/... or spotify:playlist:...' value='" + escapedCurrent + "'>";
+            if (spotifyConfigured)
+            {
+                section += "<p class='help'>Could not load your playlist list, so manual entry is enabled.</p>";
+            }
+            else
+            {
+                section += "<p class='help'>Save Spotify credentials first, then reopen this page to pick from your playlists.</p>";
+            }
+        }
+
+        section += "</div>";
+        return section;
     }
 
-    encodedBuffer[encodedLength] = '\0';
-    String encodedValue = String((char *)encodedBuffer);
-    free(encodedBuffer);
-    return encodedValue;
-  }
-
-  String requestAccessToken(const String &clientId, const String &clientSecret, const String &refreshToken)
-  {
-    if (clientId.length() == 0 || clientSecret.length() == 0 || refreshToken.length() == 0)
+    void registerConfigRoutes()
     {
-      return "";
-    }
-
-    String authHeader = base64Encode(clientId + ":" + clientSecret);
-    if (authHeader.length() == 0)
-    {
-      Serial.println("Failed to encode Spotify auth header");
-      return "";
-    }
-
-    WiFiClientSecure client;
-    client.setInsecure();
-
-    HTTPClient http;
-    if (!http.begin(client, "https://accounts.spotify.com/api/token"))
-    {
-      Serial.println("Failed to open Spotify token request");
-      return "";
-    }
-
-    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-    http.addHeader("Authorization", "Basic " + authHeader);
-
-    String payload = "grant_type=refresh_token&refresh_token=" + urlEncodeComponent(refreshToken);
-    int httpCode = http.POST(payload);
-    String body = http.getString();
-    http.end();
-
-    if (httpCode != HTTP_CODE_OK)
-    {
-      Serial.printf("Spotify token request failed (%d): %s\n", httpCode, body.c_str());
-      return "";
-    }
-
-    JsonDocument tokenDoc;
-    DeserializationError error = deserializeJson(tokenDoc, body);
-    if (error)
-    {
-      Serial.printf("Failed to parse Spotify token response: %s\n", error.c_str());
-      return "";
-    }
-
-    return tokenDoc["access_token"].as<String>();
-  }
-
-  std::vector<PlaylistOption> fetchUserPlaylists(const String &accessToken)
-  {
-    std::vector<PlaylistOption> playlists;
-    if (accessToken.length() == 0)
-    {
-      return playlists;
-    }
-
-    WiFiClientSecure client;
-    client.setInsecure();
-
-    HTTPClient http;
-    if (!http.begin(client, "https://api.spotify.com/v1/me/playlists?limit=50"))
-    {
-      Serial.println("Failed to open Spotify playlists request");
-      return playlists;
-    }
-
-    http.addHeader("Authorization", "Bearer " + accessToken);
-    int httpCode = http.GET();
-    String body = http.getString();
-    http.end();
-
-    if (httpCode != HTTP_CODE_OK)
-    {
-      Serial.printf("Spotify playlists request failed (%d): %s\n", httpCode, body.c_str());
-      return playlists;
-    }
-
-    JsonDocument playlistsDoc;
-    DeserializationError error = deserializeJson(playlistsDoc, body);
-    if (error)
-    {
-      Serial.printf("Failed to parse Spotify playlists response: %s\n", error.c_str());
-      return playlists;
-    }
-
-    JsonArray items = playlistsDoc["items"].as<JsonArray>();
-    for (JsonVariant item : items)
-    {
-      String uri = item["uri"].as<String>();
-      String name = item["name"].as<String>();
-      uri.trim();
-      name.trim();
-      if (uri.length() == 0 || name.length() == 0)
-      {
-        continue;
-      }
-
-      PlaylistOption option;
-      option.name = name;
-      option.uri = uri;
-      playlists.push_back(option);
-    }
-
-    return playlists;
-  }
-
-  String playlistValueFromRequest(uint8_t shortcutIndex)
-  {
-    String selectArg = "playlist" + String(shortcutIndex) + "_select";
-    String textArg = "playlist" + String(shortcutIndex) + "_text";
-
-    String selected = server.hasArg(selectArg) ? server.arg(selectArg) : "";
-    String typed = server.hasArg(textArg) ? server.arg(textArg) : "";
-    selected.trim();
-    typed.trim();
-
-    if (typed.length() > 0)
-    {
-      return typed;
-    }
-
-    return selected;
-  }
-
-  String buildPlaylistInput(uint8_t shortcutIndex, const String &currentValue, const std::vector<PlaylistOption> &playlists, bool spotifyConfigured)
-  {
-    String normalizedCurrent = normalizePlaylistUri(currentValue);
-    String escapedCurrent = htmlEscape(currentValue);
-    String section = "<div class='playlist-card'><h3>Shortcut " + String(shortcutIndex) + "</h3>";
-
-    if (spotifyConfigured && !playlists.empty())
-    {
-      section += "<label>Spotify playlist</label>";
-      section += "<select name='playlist" + String(shortcutIndex) + "_select'>";
-      section += "<option value=''>-- Select playlist --</option>";
-      for (size_t i = 0; i < playlists.size(); i++)
-      {
-        String selected = (playlists[i].uri == normalizedCurrent) ? " selected" : "";
-        section += "<option value='" + htmlEscape(playlists[i].uri) + "'" + selected + ">" + htmlEscape(playlists[i].name) + "</option>";
-      }
-      section += "</select>";
-      section += "<label>Manual playlist link/URI (optional override)</label>";
-      section += "<input type='text' name='playlist" + String(shortcutIndex) + "_text' placeholder='https://open.spotify.com/playlist/... or spotify:playlist:...' value='" + escapedCurrent + "'>";
-    }
-    else
-    {
-      section += "<label>Playlist link / URI / ID</label>";
-      section += "<input type='text' name='playlist" + String(shortcutIndex) + "_text' placeholder='https://open.spotify.com/playlist/... or spotify:playlist:...' value='" + escapedCurrent + "'>";
-      if (spotifyConfigured)
-      {
-        section += "<p class='help'>Could not load your playlist list, so manual entry is enabled.</p>";
-      }
-      else
-      {
-        section += "<p class='help'>Save Spotify credentials first, then reopen this page to pick from your playlists.</p>";
-      }
-    }
-
-    section += "</div>";
-    return section;
-  }
-
-  void registerConfigRoutes()
-  {
-    server.on("/", []()
-          {
+        server.on("/", []()
+                  {
     preferences.begin("wifi-config", true);
     String savedSSID = preferences.getString("ssid", "");
     String savedPass = preferences.getString("password", "");
@@ -362,8 +365,8 @@ namespace
 
     server.send(200, "text/html", page); });
 
-    server.on("/save", HTTP_POST, []()
-          {
+        server.on("/save", HTTP_POST, []()
+                  {
     String ssid = server.hasArg("ssid") ? server.arg("ssid") : "";
     String password = server.hasArg("password") ? server.arg("password") : "";
     String spotifyClientId = server.hasArg("clientid") ? server.arg("clientid") : "";
@@ -395,61 +398,61 @@ namespace
     server.send(200, "text/plain", "Configuration saved. Restarting...");
     delay(1000);
     ESP.restart(); });
-  }
+    }
 }
 
 void startConfigPortal(bool blockingMode)
 {
-  if (configPortalRunning)
-  {
-    return;
-  }
-
-  bool hasStaConnection = WiFi.status() == WL_CONNECTED;
-  WiFi.mode(hasStaConnection ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(apSSID);
-
-  registerConfigRoutes();
-  server.begin();
-  configPortalRunning = true;
-
-  lcd->clear();
-  lcd->setCursor(0, 0);
-  lcd->print("config portal");
-  lcd->setCursor(0, 1);
-  lcd->print("192.168.4.1");
-
-  Serial.print("Config portal ready at AP URL: http://");
-  Serial.println(WiFi.softAPIP());
-  if (hasStaConnection)
-  {
-    Serial.print("Config portal LAN URL: http://");
-    Serial.println(WiFi.localIP());
-  }
-
-  if (blockingMode)
-  {
-    while (true)
+    if (configPortalRunning)
     {
-      handleConfigPortalClient();
-      delay(10);
+        return;
     }
-  }
+
+    bool hasStaConnection = WiFi.status() == WL_CONNECTED;
+    WiFi.mode(hasStaConnection ? WIFI_AP_STA : WIFI_AP);
+    WiFi.softAP(apSSID);
+
+    registerConfigRoutes();
+    server.begin();
+    configPortalRunning = true;
+
+    lcd->clear();
+    lcd->setCursor(0, 0);
+    lcd->print("config portal");
+    lcd->setCursor(0, 1);
+    lcd->print("192.168.4.1");
+
+    Serial.print("Config portal ready at AP URL: http://");
+    Serial.println(WiFi.softAPIP());
+    if (hasStaConnection)
+    {
+        Serial.print("Config portal LAN URL: http://");
+        Serial.println(WiFi.localIP());
+    }
+
+    if (blockingMode)
+    {
+        while (true)
+        {
+            handleConfigPortalClient();
+            delay(10);
+        }
+    }
 }
 
 void handleConfigPortalClient()
 {
-  if (!configPortalRunning)
-  {
-    return;
-  }
+    if (!configPortalRunning)
+    {
+        return;
+    }
 
-  server.handleClient();
+    server.handleClient();
 }
 
 bool isConfigPortalRunning()
 {
-  return configPortalRunning;
+    return configPortalRunning;
 }
 
 void wifiSetup()

@@ -199,6 +199,7 @@ namespace
 
     bool startPlaylistPlayback(const String &playlistUri)
     {
+        // unfrotunately the library doesn't natively support this so we do it manually :(
         String accessToken = requestShortcutAccessToken();
         if (accessToken.length() == 0)
         {
@@ -207,6 +208,7 @@ namespace
 
         WiFiClientSecure client;
         client.setInsecure();
+        client.setTimeout(5000);
 
         HTTPClient http;
         if (!http.begin(client, "https://api.spotify.com/v1/me/player/play"))
@@ -215,25 +217,28 @@ namespace
             return false;
         }
 
+        http.setTimeout(5000);
         http.addHeader("Content-Type", "application/json");
         http.addHeader("Authorization", "Bearer " + accessToken);
 
         String payload = "{\"context_uri\":\"" + playlistUri + "\"}";
+        http.setReuse(false);
         int httpCode = http.PUT(payload);
-        String body = http.getString();
-        http.end();
-
         if (httpCode >= 200 && httpCode < 300)
         {
+            http.end();
             Serial.printf("Spotify action succeeded: playlist shortcut (%d)\n", httpCode);
             return true;
         }
 
+        String body = http.getString();
+        http.end();
         Serial.printf("Spotify action failed: playlist shortcut (%d): %s\n", httpCode, body.c_str());
         return false;
     }
 }
 
+// image handling ----------------------------------------------------------
 void releaseJpegBuffer()
 {
     if (albumJpegBuffer)
@@ -418,6 +423,7 @@ void downscaleArt()
     }
 }
 
+// spotify management ----------------------------------------------------------
 void refreshSpotify()
 {
     static String lastAlbumImageUrl = "";

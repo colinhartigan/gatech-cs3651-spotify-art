@@ -11,9 +11,13 @@
 #include <LiquidCrystal_I2C.h>
 #include <Spotify.h>
 #include <time.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include "SpotifyEsp32.h"
 
+// matrix config ---------------------------------------------------------
 #define R1_PIN 42
 #define G1_PIN 41
 #define B1_PIN 40
@@ -29,18 +33,20 @@
 #define OE_PIN 14
 #define CLK_PIN 2
 
-#define LCD_COLUMNS 16
-#define LCD_ROWS 2
+HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
 
+MatrixPanel_I2S_DMA *dma_display = nullptr;
+
+// button config ---------------------------------------------------------
 constexpr uint8_t BUTTON_BACK_PIN = 11;
 constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 10;
 constexpr uint8_t BUTTON_FORWARD_PIN = 9;
 constexpr uint8_t BUTTON_SHORTCUT_PIN = 3;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
 constexpr unsigned long SHORTCUT_HOLD_CONFIG_MS = 3000;
-constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
-constexpr unsigned long LOOP_DELAY_MS = 10;
-constexpr bool USE_24_HOUR_TIME = true;
+
+volatile bool buttonPressedEvents[BUTTON_COUNT] = {false, false, false, false};
+volatile unsigned long buttonLastIsrMs[BUTTON_COUNT] = {0, 0, 0, 0};
 
 enum ButtonIndex : uint8_t
 {
@@ -51,22 +57,33 @@ enum ButtonIndex : uint8_t
     BUTTON_COUNT
 };
 
-HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
+// LCD config ------------------------------------------------------------
+#define LCD_COLUMNS 16
+#define LCD_ROWS 2
+constexpr unsigned long LOOP_DELAY_MS = 10;
+constexpr unsigned long LCD_SCROLL_INTERVAL_MS = 350;
 
-MatrixPanel_I2S_DMA *dma_display = nullptr;
-
-Preferences preferences;
-Spotify *spotify = nullptr;
 uint16_t displayState[DISPLAY_WIDTH * DISPLAY_HEIGHT];
 LiquidCrystal_I2C *lcd = nullptr;
 
+// other config -----------------------------------------------------------
+constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
+constexpr bool USE_24_HOUR_TIME = true;
+
+Preferences preferences;
+Spotify *spotify = nullptr;
+
+// state stuff (globals) ----------------------------------------------------------
 String trackname = "";
 String artist = "";
 String album = "";
+String lcdArtist = "";
+String lcdTrack = "";
+volatile bool lcdHasActiveTrack = false;
+volatile bool lcdForceUpdate = false;
+SemaphoreHandle_t lcdMutex = nullptr;
 
-volatile bool buttonPressedEvents[BUTTON_COUNT] = {false, false, false, false};
-volatile unsigned long buttonLastIsrMs[BUTTON_COUNT] = {0, 0, 0, 0};
-
+// button interrupts ----------------------------------------------------------
 void IRAM_ATTR onBackButtonIsr()
 {
     unsigned long now = millis();
@@ -106,59 +123,6 @@ void IRAM_ATTR onShortcutButtonIsr()
         buttonPressedEvents[BUTTON_SHORTCUT] = true;
     }
 }
-
-void renderNowPlaying()
-{
-    dma_display->drawRGBBitmap(0, 0, displayState, DISPLAY_WIDTH, DISPLAY_HEIGHT);
-
-    lcd->clear();
-    lcd->setCursor(0, 0);
-    lcd->print(artist.length() > 0 ? artist : "No Artist");
-    lcd->setCursor(0, 1);
-    lcd->print(trackname.length() > 0 ? trackname : "No Track");
-}
-
-void renderIdleClock()
-{
-    time_t now = time(nullptr);
-    struct tm timeinfo;
-    if (now < 100000 || !localtime_r(&now, &timeinfo))
-    {
-        return;
-    }
-
-    int hour = timeinfo.tm_hour;
-    if (!USE_24_HOUR_TIME)
-    {
-        hour = hour % 12;
-        if (hour == 0)
-        {
-            hour = 12;
-        }
-    }
-
-    char hourText[3];
-    char minuteText[3];
-    snprintf(hourText, sizeof(hourText), "%02d", hour);
-    snprintf(minuteText, sizeof(minuteText), "%02d", timeinfo.tm_min);
-
-    dma_display->fillScreen(0);
-    dma_display->setTextWrap(false);
-    dma_display->setTextSize(2);
-    dma_display->setTextColor(dma_display->color565(255, 255, 255));
-
-    int16_t x = (DISPLAY_WIDTH - (6 * 2 * 2)) / 2;
-    if (x < 0)
-    {
-        x = 0;
-    }
-
-    dma_display->setCursor(x, 1);
-    dma_display->print(hourText);
-    dma_display->setCursor(x, 18);
-    dma_display->print(minuteText);
-}
-
 void setupButtons()
 {
     pinMode(BUTTON_BACK_PIN, INPUT_PULLUP);
@@ -239,6 +203,215 @@ void checkShortcutHoldForConfig(unsigned long now)
     }
 }
 
+// LCD control ----------------------------------------------------------
+void writeLcdRow(uint8_t row, const String &text)
+{
+    String line = text;
+    if (line.length() < LCD_COLUMNS)
+    {
+        size_t padCount = LCD_COLUMNS - line.length();
+        for (size_t i = 0; i < padCount; i++)
+        {
+            line += ' ';
+        }
+    }
+    else if (line.length() > LCD_COLUMNS)
+    {
+        line = line.substring(0, LCD_COLUMNS);
+    }
+
+    lcd->setCursor(0, row);
+    lcd->print(line);
+}
+
+void updateNowPlayingLcd(unsigned long now, bool force)
+{
+    static unsigned long lastScrollMs = 0;
+    static uint8_t scrollOffset = 0;
+    static String lastArtist = "";
+    static String lastTrack = "";
+
+    bool artistChanged = lcdArtist != lastArtist;
+    bool trackChanged = lcdTrack != lastTrack;
+    if (artistChanged)
+    {
+        scrollOffset = 0;
+        lastArtist = lcdArtist;
+    }
+    if (trackChanged)
+    {
+        scrollOffset = 0;
+        lastTrack = lcdTrack;
+    }
+
+    if (!force && !artistChanged && !trackChanged && (now - lastScrollMs) < LCD_SCROLL_INTERVAL_MS)
+    {
+        return;
+    }
+
+    String artistText = lcdArtist.length() > 0 ? lcdArtist : "No Artist";
+    String trackText = lcdTrack.length() > 0 ? lcdTrack : "No Track";
+
+    if (artistText.length() <= LCD_COLUMNS && trackText.length() <= LCD_COLUMNS)
+    {
+        scrollOffset = 0;
+        lastScrollMs = now;
+        writeLcdRow(0, artistText);
+        writeLcdRow(1, trackText);
+        return;
+    }
+
+    String longScroll = artistText.length() >= trackText.length() ? artistText + "   " : trackText + "   ";
+    size_t maxScrollLen = longScroll.length();
+
+    String artistScroll = artistText;
+    String trackScroll = trackText;
+    if (artistScroll.length() < maxScrollLen)
+    {
+        size_t padCount = maxScrollLen - artistScroll.length();
+        for (size_t i = 0; i < padCount; i++)
+        {
+            artistScroll += ' ';
+        }
+    }
+    if (trackScroll.length() < maxScrollLen)
+    {
+        size_t padCount = maxScrollLen - trackScroll.length();
+        for (size_t i = 0; i < padCount; i++)
+        {
+            trackScroll += ' ';
+        }
+    }
+
+    if (scrollOffset >= maxScrollLen)
+    {
+        scrollOffset = 0;
+    }
+
+    String artistView;
+    String trackView;
+    artistView.reserve(LCD_COLUMNS);
+    trackView.reserve(LCD_COLUMNS);
+    for (uint8_t i = 0; i < LCD_COLUMNS; i++)
+    {
+        size_t idx = (scrollOffset + i) % maxScrollLen;
+        artistView += artistScroll.charAt(idx);
+        trackView += trackScroll.charAt(idx);
+    }
+
+    lastScrollMs = now;
+    writeLcdRow(0, artistView);
+    writeLcdRow(1, trackView);
+    scrollOffset = (scrollOffset + 1) % maxScrollLen;
+}
+
+void updateLcdSnapshot()
+{
+    if (!lcdMutex)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(lcdMutex, pdMS_TO_TICKS(50)) == pdTRUE)
+    {
+        lcdArtist = artist;
+        lcdTrack = trackname;
+        lcdHasActiveTrack = hasActiveTrack;
+        lcdForceUpdate = true;
+        xSemaphoreGive(lcdMutex);
+    }
+}
+
+void lcdTask(void *param)
+{
+    (void)param;
+    for (;;)
+    {
+        if (!lcd || !lcdMutex)
+        {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        if (isConfigPortalRunning())
+        {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
+
+        bool active = false;
+        bool force = false;
+        if (xSemaphoreTake(lcdMutex, pdMS_TO_TICKS(50)) == pdTRUE)
+        {
+            active = lcdHasActiveTrack;
+            force = lcdForceUpdate;
+            lcdForceUpdate = false;
+            xSemaphoreGive(lcdMutex);
+        }
+
+        if (active)
+        {
+            updateNowPlayingLcd(millis(), force);
+        }
+        else if (force)
+        {
+            lcd->clear();
+            writeLcdRow(0, "No Artist");
+            writeLcdRow(1, "No Track");
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+// display control ----------------------------------------------------------
+
+void renderNowPlaying(unsigned long now, bool force)
+{
+    dma_display->drawRGBBitmap(0, 0, displayState, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+}
+
+void renderIdleClock()
+{
+    time_t now = time(nullptr);
+    struct tm timeinfo;
+    if (now < 100000 || !localtime_r(&now, &timeinfo))
+    {
+        return;
+    }
+
+    int hour = timeinfo.tm_hour;
+    if (!USE_24_HOUR_TIME)
+    {
+        hour = hour % 12;
+        if (hour == 0)
+        {
+            hour = 12;
+        }
+    }
+
+    char hourText[3];
+    char minuteText[3];
+    snprintf(hourText, sizeof(hourText), "%02d", hour);
+    snprintf(minuteText, sizeof(minuteText), "%02d", timeinfo.tm_min);
+
+    dma_display->fillScreen(0);
+    dma_display->setTextWrap(false);
+    dma_display->setTextSize(2);
+    dma_display->setTextColor(dma_display->color565(255, 255, 255));
+
+    int16_t x = (DISPLAY_WIDTH - (6 * 2 * 2)) / 2;
+    if (x < 0)
+    {
+        x = 0;
+    }
+
+    dma_display->setCursor(x, 1);
+    dma_display->print(hourText);
+    dma_display->setCursor(x, 18);
+    dma_display->print(minuteText);
+}
+
 void setup()
 {
     Serial.begin(115200);
@@ -260,6 +433,12 @@ void setup()
     lcd = new LiquidCrystal_I2C(0x27, LCD_COLUMNS, LCD_ROWS);
     lcd->init();
     lcd->backlight();
+
+    lcdMutex = xSemaphoreCreateMutex();
+    if (lcdMutex)
+    {
+        xTaskCreatePinnedToCore(lcdTask, "LcdScroll", 4096, nullptr, 1, nullptr, 1);
+    }
 
     TJpgDec.setJpgScale(1);
     TJpgDec.setSwapBytes(false);
@@ -325,9 +504,10 @@ void loop()
     if (handleButtons(now))
     {
         refreshSpotify();
+        updateLcdSnapshot();
         if (hasActiveTrack)
         {
-            renderNowPlaying();
+            renderNowPlaying(now, true);
         }
         else
         {
@@ -340,9 +520,10 @@ void loop()
     if (!hasRefreshed || (now - lastSpotifyRefreshMs) >= SPOTIFY_REFRESH_INTERVAL_MS)
     {
         refreshSpotify();
+        updateLcdSnapshot();
         if (hasActiveTrack)
         {
-            renderNowPlaying();
+            renderNowPlaying(now, true);
         }
         else
         {
