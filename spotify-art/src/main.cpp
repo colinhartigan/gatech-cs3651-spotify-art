@@ -31,10 +31,10 @@
 #define LCD_COLUMNS 16
 #define LCD_ROWS 2
 
-constexpr uint8_t BUTTON_BACK_PIN = 23;
-constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 24;
-constexpr uint8_t BUTTON_FORWARD_PIN = 25;
-constexpr uint8_t BUTTON_SHORTCUT_PIN = 26;
+constexpr uint8_t BUTTON_BACK_PIN = 11;
+constexpr uint8_t BUTTON_PLAY_PAUSE_PIN = 10;
+constexpr uint8_t BUTTON_FORWARD_PIN = 9;
+constexpr uint8_t BUTTON_SHORTCUT_PIN = 3;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
 constexpr unsigned long SPOTIFY_REFRESH_INTERVAL_MS = 10000;
 constexpr unsigned long LOOP_DELAY_MS = 10;
@@ -131,17 +131,20 @@ bool handleButtons(unsigned long now)
 
     if (pressedEvents[BUTTON_BACK])
     {
+        Serial.println(shortcutModifierHeld ? "[Button] BACK + SHORTCUT pressed -> playPlaylistShortcut(1)" : "[Button] BACK pressed -> skipToPreviousTrack");
         actionTriggered = shortcutModifierHeld ? playPlaylistShortcut(1) : skipToPreviousTrack();
     }
 
     if (pressedEvents[BUTTON_PLAY_PAUSE])
     {
+        Serial.println(shortcutModifierHeld ? "[Button] PLAY_PAUSE + SHORTCUT pressed -> playPlaylistShortcut(2)" : "[Button] PLAY_PAUSE pressed -> togglePlayback");
         bool handled = shortcutModifierHeld ? playPlaylistShortcut(2) : togglePlayback();
         actionTriggered = handled || actionTriggered;
     }
 
     if (pressedEvents[BUTTON_FORWARD])
     {
+        Serial.println(shortcutModifierHeld ? "[Button] FORWARD + SHORTCUT pressed -> playPlaylistShortcut(3)" : "[Button] FORWARD pressed -> skipToNextTrack");
         bool handled = shortcutModifierHeld ? playPlaylistShortcut(3) : skipToNextTrack();
         actionTriggered = handled || actionTriggered;
     }
