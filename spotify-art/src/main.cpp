@@ -28,7 +28,7 @@
 #define B_PIN 36
 #define C_PIN 48
 #define D_PIN 35
-#define E_PIN 21
+#define E_PIN -1
 #define LAT_PIN 47
 #define OE_PIN 14
 #define CLK_PIN 2
@@ -317,6 +317,7 @@ void updateNowPlayingLcd(unsigned long now, bool force)
     static unsigned long lastScrollMs = 0;
     static uint8_t artistScrollOffset = 0;
     static uint8_t trackScrollOffset = 0;
+    static uint8_t sharedScrollOffset = 0;
     static String lastArtist = "";
     static String lastTrack = "";
 
@@ -344,40 +345,88 @@ void updateNowPlayingLcd(unsigned long now, bool force)
     String artistView = artistText;
     String trackView = trackText;
 
-    if (artistText.length() > LCD_COLUMNS)
+    if (artistText.length() > LCD_COLUMNS && trackText.length() > LCD_COLUMNS)
     {
         String artistScroll = artistText + "   ";
-        size_t artistScrollLen = artistScroll.length();
-        if (artistScrollOffset >= artistScrollLen)
+        String trackScroll = trackText + "   ";
+        size_t maxScrollLen = artistScroll.length();
+        if (trackScroll.length() > maxScrollLen)
         {
-            artistScrollOffset = 0;
+            maxScrollLen = trackScroll.length();
+        }
+        if (artistScroll.length() < maxScrollLen)
+        {
+            artistScroll.reserve(maxScrollLen);
+            while (artistScroll.length() < maxScrollLen)
+            {
+                artistScroll += ' ';
+            }
+        }
+        if (trackScroll.length() < maxScrollLen)
+        {
+            trackScroll.reserve(maxScrollLen);
+            while (trackScroll.length() < maxScrollLen)
+            {
+                trackScroll += ' ';
+            }
+        }
+        if (sharedScrollOffset >= maxScrollLen)
+        {
+            sharedScrollOffset = 0;
         }
         artistView = "";
         artistView.reserve(LCD_COLUMNS);
         for (uint8_t i = 0; i < LCD_COLUMNS; i++)
         {
-            size_t idx = (artistScrollOffset + i) % artistScrollLen;
+            size_t idx = (sharedScrollOffset + i) % maxScrollLen;
             artistView += artistScroll.charAt(idx);
-        }
-        artistScrollOffset = (artistScrollOffset + 1) % artistScrollLen;
-    }
-
-    if (trackText.length() > LCD_COLUMNS)
-    {
-        String trackScroll = trackText + "   ";
-        size_t trackScrollLen = trackScroll.length();
-        if (trackScrollOffset >= trackScrollLen)
-        {
-            trackScrollOffset = 0;
         }
         trackView = "";
         trackView.reserve(LCD_COLUMNS);
         for (uint8_t i = 0; i < LCD_COLUMNS; i++)
         {
-            size_t idx = (trackScrollOffset + i) % trackScrollLen;
+            size_t idx = (sharedScrollOffset + i) % maxScrollLen;
             trackView += trackScroll.charAt(idx);
         }
-        trackScrollOffset = (trackScrollOffset + 1) % trackScrollLen;
+        sharedScrollOffset = (sharedScrollOffset + 1) % maxScrollLen;
+    }
+    else
+    {
+        if (artistText.length() > LCD_COLUMNS)
+        {
+            String artistScroll = artistText + "   ";
+            size_t artistScrollLen = artistScroll.length();
+            if (artistScrollOffset >= artistScrollLen)
+            {
+                artistScrollOffset = 0;
+            }
+            artistView = "";
+            artistView.reserve(LCD_COLUMNS);
+            for (uint8_t i = 0; i < LCD_COLUMNS; i++)
+            {
+                size_t idx = (artistScrollOffset + i) % artistScrollLen;
+                artistView += artistScroll.charAt(idx);
+            }
+            artistScrollOffset = (artistScrollOffset + 1) % artistScrollLen;
+        }
+
+        if (trackText.length() > LCD_COLUMNS)
+        {
+            String trackScroll = trackText + "   ";
+            size_t trackScrollLen = trackScroll.length();
+            if (trackScrollOffset >= trackScrollLen)
+            {
+                trackScrollOffset = 0;
+            }
+            trackView = "";
+            trackView.reserve(LCD_COLUMNS);
+            for (uint8_t i = 0; i < LCD_COLUMNS; i++)
+            {
+                size_t idx = (trackScrollOffset + i) % trackScrollLen;
+                trackView += trackScroll.charAt(idx);
+            }
+            trackScrollOffset = (trackScrollOffset + 1) % trackScrollLen;
+        }
     }
 
     lastScrollMs = now;
@@ -567,6 +616,7 @@ void renderIdleClock()
     dma_display->print(hourText);
     dma_display->setCursor(x, 17);
     dma_display->print(minuteText);
+    dma_display->setCursor(0, 0);
 }
 
 void setup()
@@ -581,10 +631,12 @@ void setup()
         1,    // Chain length
         _pins // Pin mapping
     );
+    mxconfig.clkphase = false;
     dma_display = new MatrixPanel_I2S_DMA(mxconfig);
     dma_display->begin();
     dma_display->setBrightness(DISPLAY_BRIGHTNESS_ACTIVE);
     dma_display->setRotation(3);
+    // dma_display->setLatBlanking(4);
     memset(displayState, 0, DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t));
 
     lcd = new LiquidCrystal_I2C(0x27, LCD_COLUMNS, LCD_ROWS);
